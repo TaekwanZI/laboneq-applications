@@ -38,6 +38,8 @@ from laboneq_applications.tasks import (
     update_qpu,
 )
 
+from laboneq.dsl.calibration import CancellationSource
+
 if TYPE_CHECKING:
     from laboneq.dsl.quantum.qpu import QPU
     from laboneq.dsl.session import Session
@@ -111,6 +113,10 @@ def experiment_workflow(
         ).run()
         ```
     """
+    temporary_parameters = calculate_and_add_temporary_parameters(
+        parametric_amplifier, 
+        temporary_parameters,
+    )
     temp_qpu = temporary_qpu(qpu, temporary_parameters)
     parametric_amplifier = temporary_quantum_elements_from_qpu(
         temp_qpu, parametric_amplifier
@@ -148,6 +154,20 @@ def experiment_workflow(
             update_qpu(qpu, parametric_amplifier_parameters["new_parameter_values"])
     workflow.return_(data=result_on, ref=result_off)
 
+@workflow.task
+def calculate_and_add_temporary_parameters(parametric_amplifier, temporary_parameters):
+    items = {
+        "readout_lo_frequency": max(min(round(parametric_amplifier.parameters.pump_frequency/200e6)*200e6, 8e9), 1e9),
+        "cancellation_source": CancellationSource.INTERNAL,
+    }
+    if temporary_parameters is not None:
+        if temporary_parameters[parametric_amplifier.uid] is None:
+            temporary_parameters[parametric_amplifier.uid] = {}
+        for key, value in items.items():
+            temporary_parameters[parametric_amplifier.uid][key] = value
+    else:
+        temporary_parameters = {parametric_amplifier.uid: items}
+    return temporary_parameters
 
 @workflow.task
 @dsl.qubit_experiment
@@ -218,6 +238,7 @@ def create_experiment(
     )
     # The probe tone is generated from the pump tone of the SHFPPC.
     qop.set_readout_amplitude.omit_section(parametric_amplifier, 0)
+    qop.set_readout_frequency.omit_section(parametric_amplifier, parametric_amplifier.parameters.pump_frequency)
     if cancellation_on:
         with dsl.acquire_loop_rt(
             count=opts.count,
